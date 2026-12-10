@@ -173,6 +173,7 @@ public class FaceScanner {
                             TF_OD_API_INPUT_SIZE, TF_OD_API_INPUT_SIZE, Bitmap.Config.ARGB_8888);
             final Canvas canvas = new Canvas(croppedBitmap);
             canvas.drawBitmap(input, frameToCropTransform, null);
+            normalizeLighting(croppedBitmap);
             return new InputImage(croppedBitmap, input);
         }
 
@@ -214,6 +215,96 @@ public class FaceScanner {
                             (int) faceBB.height()),
                     0);
         }
+    }
+
+    /**
+     * Evens out the lighting of a face crop before it is scanned: gray-world white balance, a
+     * contrast stretch between the 2nd and 98th luminance percentiles, then a gamma that brings the
+     * mean luminance to mid-gray. Enrollment and unlock crops both go through it, so the same face
+     * under brighter, dimmer or warmer light gives closer embeddings.
+     *
+     * @param bmp the face crop (ARGB_8888), modified in place
+     */
+    private static void normalizeLighting(Bitmap bmp) {
+        final int w = bmp.getWidth(), h = bmp.getHeight(), n = w * h;
+        final int[] px = new int[n];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+
+        long sumR = 0, sumG = 0, sumB = 0;
+        for (int p : px) {
+            sumR += (p >> 16) & 0xff;
+            sumG += (p >> 8) & 0xff;
+            sumB += p & 0xff;
+        }
+        final float meanR = Math.max(1f, sumR / (float) n);
+        final float meanG = Math.max(1f, sumG / (float) n);
+        final float meanB = Math.max(1f, sumB / (float) n);
+        final float mean = (meanR + meanG + meanB) / 3f;
+        final float gainR = clamp(mean / meanR, 0.7f, 1.4f);
+        final float gainG = clamp(mean / meanG, 0.7f, 1.4f);
+        final float gainB = clamp(mean / meanB, 0.7f, 1.4f);
+
+        final int[] r = new int[n], g = new int[n], b = new int[n];
+        final int[] hist = new int[256];
+        for (int i = 0; i < n; i++) {
+            final int p = px[i];
+            r[i] = Math.min(255, (int) (((p >> 16) & 0xff) * gainR));
+            g[i] = Math.min(255, (int) (((p >> 8) & 0xff) * gainG));
+            b[i] = Math.min(255, (int) ((p & 0xff) * gainB));
+            hist[(r[i] * 77 + g[i] * 150 + b[i] * 29) >> 8]++;
+        }
+        final int lo = percentile(hist, n, 0.02f);
+        int hi = percentile(hist, n, 0.98f);
+        if (hi - lo < 16) hi = Math.min(255, lo + 16); // don't blow up flat images
+        final float scale = Math.min(4f, 255f / Math.max(1, hi - lo));
+
+        // Mean luminance after the stretch decides the gamma.
+        double sum = 0;
+        for (int y = 0; y < 256; y++) {
+            sum += hist[y] * clamp((y - lo) * scale / 255f, 0f, 1f);
+        }
+        final float m = clamp((float) (sum / n), 0.05f, 0.95f);
+        final float gamma = clamp((float) (Math.log(0.5) / Math.log(m)), 0.4f, 2.5f);
+
+        final int[] lut = new int[256];
+        for (int v = 0; v < 256; v++) {
+            final float x = clamp((v - lo) * scale / 255f, 0f, 1f);
+            lut[v] = Math.round(255f * (float) Math.pow(x, gamma));
+        }
+        for (int i = 0; i < n; i++) {
+            px[i] = (px[i] & 0xff000000) | (lut[r[i]] << 16) | (lut[g[i]] << 8) | lut[b[i]];
+        }
+        bmp.setPixels(px, 0, w, 0, 0, w, h);
+    }
+
+    /**
+     * Finds the value below which a fraction of the histogram lies.
+     *
+     * @param hist 256-bin histogram
+     * @param total number of samples in the histogram
+     * @param fraction fraction between 0 and 1
+     * @return the histogram bin (0-255)
+     */
+    private static int percentile(int[] hist, int total, float fraction) {
+        final int target = (int) (total * fraction);
+        int acc = 0;
+        for (int i = 0; i < 256; i++) {
+            acc += hist[i];
+            if (acc > target) return i;
+        }
+        return 255;
+    }
+
+    /**
+     * Clamps a value to a range.
+     *
+     * @param v the value
+     * @param min lower bound
+     * @param max upper bound
+     * @return v limited to [min, max]
+     */
+    private static float clamp(float v, float min, float max) {
+        return Math.max(min, Math.min(max, v));
     }
 
     private float[] brightnessTest(int color) {
