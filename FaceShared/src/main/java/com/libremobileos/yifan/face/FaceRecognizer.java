@@ -356,7 +356,8 @@ public class FaceRecognizer {
         final List<Pair<FaceDetector.Face, FaceScanner.Face>> faces =
                 detector.process(
                         input,
-                        true /* allow post processing, nobody will (should) use this class for registering faces */);
+                        false /* no brightness post-processing pass: crops are lighting-normalized
+                                 already, and a second scan doubled the time per frame */);
         final List<Face> results = new ArrayList<>();
 
         for (Pair<FaceDetector.Face, FaceScanner.Face> faceFacePair : faces) {
