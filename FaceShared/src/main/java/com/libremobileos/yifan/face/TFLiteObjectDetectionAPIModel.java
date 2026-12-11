@@ -137,6 +137,52 @@ import java.util.Vector;
             final boolean useEnhancedAcceleration,
             final int numThreads)
             throws IOException {
+        // Every recognizer used to map and load its own copy of the model and never released it:
+        // a 32-bit process (system_server) ran out of address space after a few rebuilds. Load
+        // each model once per process and share it.
+        final String key = modelFilename + "|" + labelFilename + "|" + inputSize + "|"
+                + isQuantized + "|" + hwAcceleration + "|" + useEnhancedAcceleration + "|"
+                + numThreads;
+        synchronized (sModels) {
+            final TFLiteObjectDetectionAPIModel cached = sModels.get(key);
+            if (cached != null) {
+                return cached;
+            }
+            final TFLiteObjectDetectionAPIModel created = createUncached(assetManager,
+                    modelFilename, labelFilename, inputSize, isQuantized, hwAcceleration,
+                    useEnhancedAcceleration, numThreads);
+            sModels.put(key, created);
+            return created;
+        }
+    }
+
+    /** Models loaded in this process, keyed by model file and interpreter options. */
+    private static final Map<String, TFLiteObjectDetectionAPIModel> sModels = new HashMap<>();
+
+    /**
+     * Loads a model and creates its interpreter (no caching; see {@link #create}).
+     *
+     * @param assetManager The asset manager to be used to load assets.
+     * @param modelFilename The filepath of the model GraphDef protocol buffer.
+     * @param labelFilename The filepath of label file for classes.
+     * @param inputSize The size of image input
+     * @param isQuantized Boolean representing model is quantized or not
+     * @param hwAcceleration Enable hardware acceleration (NNAPI/GPU)
+     * @param useEnhancedAcceleration NNAPI instead of GPU if hwAcceleration, else XNNPACK
+     * @param numThreads How many threads to use, if running on CPU or with XNNPACK
+     * @return the new model
+     * @throws IOException if the model or label file can't be read
+     */
+    private static TFLiteObjectDetectionAPIModel createUncached(
+            final AssetManager assetManager,
+            final String modelFilename,
+            final String labelFilename,
+            final int inputSize,
+            final boolean isQuantized,
+            final boolean hwAcceleration,
+            final boolean useEnhancedAcceleration,
+            final int numThreads)
+            throws IOException {
 
         final TFLiteObjectDetectionAPIModel d = new TFLiteObjectDetectionAPIModel();
 
@@ -198,7 +244,7 @@ import java.util.Vector;
     }
 
     @Override
-    public List<Recognition> recognizeImage(final Bitmap bitmap) {
+    public synchronized List<Recognition> recognizeImage(final Bitmap bitmap) {
         // Log this method so that it can be analyzed with systrace.
         Trace.beginSection("recognizeImage");
 
