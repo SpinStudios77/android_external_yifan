@@ -20,6 +20,7 @@ import android.content.Context;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.RectF;
 import android.util.Log;
@@ -83,6 +84,14 @@ public class FaceDetector {
         private final Matrix cropToFrameTransform = new Matrix();
 
         /**
+         * Output bitmap, reused for every frame. A new 300x300 bitmap per frame is a ~360 KB
+         * native allocation that the allocator maps and unmaps each time; inside a crowded
+         * 32-bit process (face unlock runs in system_server) such a mapping can fail, and the
+         * allocator then aborts the whole process.
+         */
+        private Bitmap croppedBitmap;
+
+        /**
          * Create new {@link InputImage} processor.
          *
          * @param inputWidth width of the {@link Bitmap}s that are going to be processed
@@ -115,13 +124,21 @@ public class FaceDetector {
         /**
          * Process {@link Bitmap} for use in AI model.
          *
+         * <p>The returned image's bitmap is reused by the next call, so detect faces in it
+         * before processing the next frame (as {@link FaceFinder} does).
+         *
          * @param input {@link Bitmap} with length/height that were specified in the constructor
          * @return Processed {@link InputImage}
          */
-        public InputImage process(Bitmap input) {
-            Bitmap croppedBitmap =
-                    Bitmap.createBitmap(
-                            TF_FD_API_INPUT_SIZE, TF_FD_API_INPUT_SIZE, Bitmap.Config.ARGB_8888);
+        public synchronized InputImage process(Bitmap input) {
+            if (croppedBitmap == null) {
+                croppedBitmap =
+                        Bitmap.createBitmap(
+                                TF_FD_API_INPUT_SIZE, TF_FD_API_INPUT_SIZE, Bitmap.Config.ARGB_8888);
+            } else {
+                // Clear the letterbox borders, like a freshly created bitmap.
+                croppedBitmap.eraseColor(Color.TRANSPARENT);
+            }
             final Canvas canvas = new Canvas(croppedBitmap);
             canvas.drawBitmap(input, frameToCropTransform, null);
             return new InputImage(croppedBitmap, cropToFrameTransform);
